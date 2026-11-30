@@ -943,6 +943,31 @@ impl T3App {
                             ),
                             cx,
                         ),
+                        setting_row(
+                            t("Effort display"),
+                            Some(t(
+                                "Show reasoning effort in the composer as its name, such as High, or as bars.",
+                            )),
+                            choice(
+                                "effort-display",
+                                if self.prefs["effortDisplay"] == "bars" {
+                                    "bars"
+                                } else {
+                                    "label"
+                                }
+                                .into(),
+                                vec![
+                                    ("label".into(), t("Word (default)")),
+                                    ("bars".into(), t("Bars")),
+                                ],
+                                std::rc::Rc::new(|this, v, _window, cx| {
+                                    this.prefs["effortDisplay"] = json!(v);
+                                    save_prefs(&this.prefs);
+                                    cx.notify();
+                                }),
+                            ),
+                            cx,
+                        ),
                     ],
                     cx,
                 )]

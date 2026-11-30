@@ -1,11 +1,9 @@
 //! Composer controls: model, permission mode, plan mode (web: `ComposerControlsBar.tsx`).
 
 use crate::i18n::t;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Textarea;
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::select::Select;
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::json;
@@ -20,13 +18,6 @@ pub(crate) const RUNTIME_MODES: [(&str, &str); 4] = [
     ("auto", "Auto"),
     ("full-access", "Full access"),
 ];
-
-fn runtime_label(mode: &str) -> &str {
-    RUNTIME_MODES
-        .iter()
-        .find(|(m, _)| *m == mode)
-        .map_or(mode, |(_, l)| l)
-}
 
 impl T3App {
     /// (runtime mode, interaction mode) of the draft or the open thread.
@@ -44,7 +35,7 @@ impl T3App {
             .unwrap_or_default()
     }
 
-    fn set_runtime_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
+    pub(crate) fn set_runtime_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
         if self.draft_project.is_some() {
             self.draft_runtime_mode = mode.to_owned();
             return cx.notify();
@@ -68,7 +59,7 @@ impl T3App {
     }
 
     /// The permission modes the current model's provider offers, in the web's order.
-    fn supported_runtime_modes(&self) -> Vec<(&'static str, &'static str)> {
+    pub(crate) fn supported_runtime_modes(&self) -> Vec<(&'static str, &'static str)> {
         let provider = self.current_model().and_then(|m| {
             self.config()
                 .providers
@@ -88,13 +79,82 @@ impl T3App {
     }
 }
 
-/// `runtimeModeConfig.ts` icons.
-fn runtime_icon(mode: &str) -> &'static str {
-    match mode {
-        "auto-accept-edits" => "pen-line",
-        "auto" => "shield-check",
-        "full-access" => "shield-off",
-        _ => "lock",
+impl T3App {
+    /// The permissions chip shows only while the mode differs from the user's default, so the
+    /// model picker answers `composer.mode` otherwise (`resolveComposerControlsOwnership`).
+    fn permissions_chip_shown(&self) -> bool {
+        let (runtime, _) = self.current_modes();
+        let default = self.config().settings["defaultRuntimeMode"]
+            .as_str()
+            .unwrap_or("full-access");
+        runtime != default
+    }
+
+    /// `composer.mode`: opens the permissions chip's menu, else the picker's.
+    pub(crate) fn open_permissions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.permissions_chip_shown() {
+            self.close_model_picker(cx);
+            self.permissions_chip_open = true;
+            self.permission_chip_preview = None;
+            cx.notify();
+        } else {
+            self.open_picker_to_permissions(window, cx);
+        }
+    }
+
+    /// `ComposerFooterModeControls`: the mode's icon and name, opening the permissions section.
+    fn render_permissions_chip(&self, cx: &mut Context<Self>) -> AnyElement {
+        let c = cx.theme().colors;
+        let (runtime, _) = self.current_modes();
+        let (_, label, description, icon) = crate::model_picker_view::runtime_mode(&runtime);
+        let open = self.permissions_chip_open;
+        let tooltip = crate::i18n::tv(
+            "Permissions: {mode}. {description}",
+            &[("mode", &t(label)), ("description", &t(description))],
+        );
+        let chip = h_flex()
+            .id("composer-permissions")
+            .h(px(28.))
+            .pl(px(6.))
+            .pr_2()
+            .gap(px(6.))
+            .rounded_md()
+            .cursor_pointer()
+            .text_sm()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(c.foreground.opacity(0.8))
+            .hover(|s| s.bg(c.accent).text_color(c.foreground))
+            .when(open, |b| b.bg(c.accent))
+            .tooltip(crate::ui::tooltip(tooltip))
+            .child(crate::ui::icon(icon).size(px(16.)))
+            .child(t(label));
+        let app = cx.entity().downgrade();
+        let content_app = app.clone();
+        Popover::new("composer-permissions-menu")
+            .anchor(Anchor::BottomLeft)
+            .open(open)
+            .on_open_change(move |open, _, cx| {
+                let open = *open;
+                app.update(cx, |this, cx| {
+                    this.permissions_chip_open = open;
+                    this.permission_chip_preview = None;
+                    cx.notify();
+                })
+                .ok();
+            })
+            .trigger(crate::model_picker_view::Trigger(chip))
+            .content(move |_, _, cx| {
+                content_app
+                    .upgrade()
+                    .map(|app| {
+                        app.update(cx, |this, cx| {
+                            let preview = this.permission_chip_preview;
+                            this.render_permissions_section(preview, false, cx)
+                        })
+                    })
+                    .unwrap_or_else(|| div().into_any_element())
+            })
+            .into_any_element()
     }
 }
 
@@ -108,13 +168,8 @@ impl T3App {
     ) -> impl IntoElement {
         let c = cx.theme().colors;
         let web = crate::web_theme::current(cx);
-        let (runtime, interaction) = self.current_modes();
-        let default_runtime = self.config().settings["defaultRuntimeMode"]
-            .as_str()
-            .unwrap_or("full-access")
-            .to_owned();
+        let (_, interaction) = self.current_modes();
         let empty = self.composer.read(cx).value().trim().is_empty() && self.attachments.is_empty();
-        let app = cx.entity().downgrade();
         let chip = |id: &'static str| {
             h_flex()
                 .id(id)
@@ -128,7 +183,6 @@ impl T3App {
                 .text_color(c.foreground.opacity(0.8))
                 .hover(|s| s.bg(c.accent).text_color(c.foreground))
         };
-        let supported = self.supported_runtime_modes();
         let show_plan = self.current_model().is_none_or(|m| {
             self.config()
                 .providers
@@ -165,32 +219,9 @@ impl T3App {
                             .on_click(cx.listener(|this, _, _, cx| this.pick_attachments(cx))),
                     )
                     .child(div().flex_1())
-                    .child(
-                        Button::new("runtime-mode")
-                            .ghost()
-                            .small()
-                            .h(px(28.))
-                            .icon(crate::ui::icon(runtime_icon(&runtime)))
-                            .when(runtime != default_runtime, |b| {
-                                b.label(t(runtime_label(&runtime)))
-                            })
-                            .dropdown_menu(move |mut menu, _, _| {
-                                for (mode, label) in supported.clone() {
-                                    let app = app.clone();
-                                    menu = menu.item(
-                                        PopupMenuItem::new(t(label))
-                                            .checked(mode == runtime)
-                                            .on_click(move |_, _, cx| {
-                                                app.update(cx, |this, cx| {
-                                                    this.set_runtime_mode(mode, cx)
-                                                })
-                                                .ok();
-                                            }),
-                                    );
-                                }
-                                menu
-                            }),
-                    )
+                    .when(self.permissions_chip_shown(), |row| {
+                        row.child(self.render_permissions_chip(cx))
+                    })
                     .when(show_plan && interaction == "plan", |row| {
                         row.child(
                             chip("plan-mode")
@@ -202,11 +233,7 @@ impl T3App {
                                 })),
                         )
                     })
-                    .child(
-                        div()
-                            .w(px(200.))
-                            .child(Select::new(&self.model_picker).small().appearance(false)),
-                    )
+                    .child(self.render_model_picker(cx))
                     .child(if running && empty {
                         div()
                             .id("composer-stop")
@@ -319,6 +346,8 @@ impl T3App {
         if key == self.composer_owner {
             return;
         }
+        self.picker = None;
+        self.permissions_chip_open = false;
         // Leaving a thread mid-edit keeps its draft, not the queued text.
         let text = match self.queued_edit.take() {
             Some(edit) => edit.draft,

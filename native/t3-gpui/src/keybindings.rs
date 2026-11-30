@@ -197,7 +197,31 @@ pub fn defaults() -> Vec<Value> {
             Some(&not_terminal),
         ),
         rule("n", &["mod", "shift"], "chat.newLocal", Some(&not_terminal)),
+        rule(
+            "m",
+            &["mod", "shift"],
+            "modelPicker.toggle",
+            Some(&not_terminal),
+        ),
+        rule(
+            "e",
+            &["mod", "shift"],
+            "composer.effort",
+            Some(&not_terminal),
+        ),
         rule("a", &["mod", "shift"], "composer.mode", Some(&not_terminal)),
+        rule(
+            "arrowup",
+            &["mod", "shift"],
+            "modelPicker.previousProvider",
+            Some(&json!({ "type": "identifier", "name": "modelPickerOpen" })),
+        ),
+        rule(
+            "arrowdown",
+            &["mod", "shift"],
+            "modelPicker.nextProvider",
+            Some(&json!({ "type": "identifier", "name": "modelPickerOpen" })),
+        ),
         rule(
             "k",
             &["mod", "shift"],
@@ -239,6 +263,17 @@ pub fn defaults() -> Vec<Value> {
             &["mod"],
             &format!("thread.jump.{n}"),
             Some(&desktop),
+        )
+    }))
+    .chain((1..=9).map(|n| {
+        let picker = json!({ "type": "and",
+            "left": { "type": "identifier", "name": "modelPickerOpen" },
+            "right": { "type": "identifier", "name": "isDesktop" } });
+        rule(
+            &n.to_string(),
+            &["mod"],
+            &format!("modelPicker.jump.{n}"),
+            Some(&picker),
         )
     }))
     .collect()

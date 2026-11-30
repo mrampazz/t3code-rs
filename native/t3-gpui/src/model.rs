@@ -487,23 +487,59 @@ pub struct Provider {
     pub workspace_snapshots: Vec<Value>,
     #[serde(default)]
     pub models: Vec<ProviderModel>,
+    /// `ServerProviderSubProvider`s: backends the picker groups `models` under, in order.
+    #[serde(default)]
+    pub sub_providers: Option<Vec<Value>>,
+    /// Models this provider's installed version is too old to run.
+    #[serde(default)]
+    pub update_required_models: Vec<Value>,
+    #[serde(default)]
+    pub version_advisory: Value,
+    /// `continuation.groupKey`: instances that can continue each other's sessions.
+    #[serde(default)]
+    pub continuation: Value,
     /// `{canAuthenticate, canInstall, documentationUrl?}`; absent on older servers.
     #[serde(default)]
     pub setup: Value,
 }
 
 impl Provider {
-    /// `isProviderInstancePickerReady` (apps/web/src/providerInstances.ts), minus sub-providers.
-    pub fn picker_ready(&self) -> bool {
+    /// `isProviderInstanceHealthy`: ready, or a warning that still leaves a sub-provider usable.
+    fn healthy(&self) -> bool {
         if !self.enabled || self.availability == "unavailable" {
             return false;
         }
-        self.status == "ready"
+        if self.status == "ready" {
+            return true;
+        }
+        let usable: Vec<&str> = self
+            .sub_providers
+            .iter()
+            .flatten()
+            .filter(|s| s["unavailableReason"].is_null())
+            .filter_map(|s| s["name"].as_str())
+            .collect();
+        self.status == "warning"
+            && self.models.iter().any(|m| {
+                m.sub_provider
+                    .as_deref()
+                    .is_some_and(|s| usable.contains(&s))
+            })
+    }
+
+    /// `isProviderInstancePickerReady` (apps/web/src/providerInstances.ts).
+    pub fn picker_ready(&self) -> bool {
+        if self.healthy() {
+            return true;
+        }
+        if !self.enabled || self.availability == "unavailable" || self.sub_providers.is_some() {
+            return false;
+        }
+        self.models_retained
             || (self.status == "warning"
-                && (self.models_retained
-                    || (self.installed
-                        && self.auth["status"] == "authenticated"
-                        && !self.models.is_empty())))
+                && self.installed
+                && self.auth["status"] == "authenticated"
+                && !self.models.is_empty())
     }
 }
 
@@ -513,9 +549,24 @@ pub struct ProviderModel {
     pub slug: String,
     pub name: String,
     #[serde(default)]
+    pub short_name: Option<String>,
+    /// The backend this model runs on, for providers with `subProviders`.
+    #[serde(default)]
+    pub sub_provider: Option<String>,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// `"new"` marks a newly released model.
+    #[serde(default)]
+    pub badge: Option<String>,
+    #[serde(default)]
     pub is_default: bool,
     #[serde(default)]
     pub is_custom: bool,
+    #[serde(default)]
+    pub is_legacy: bool,
+    /// `ModelCapabilities`: `{ optionDescriptors }`.
+    #[serde(default)]
+    pub capabilities: Value,
 }
 
 /// `subscribeServerConfig` projection (`packages/contracts/src/server.ts`).
@@ -548,9 +599,14 @@ pub struct ServerConfig {
     pub project_settings_overrides: bool,
     /// `capabilities.commandOutputStreaming`: open command rows stream their output.
     pub command_output_streaming: bool,
+    /// `capabilities.modelCatalogRefresh`: a picker can ask for newly released models alone.
+    pub model_catalog_refresh: bool,
+    /// `ManagedPolicySummary`: an organization's limits on this environment, if any.
+    pub managed_policy: Value,
 }
 
 /// Picker key for a model selection: provider instance and model slug.
+#[cfg(test)]
 pub fn model_key(selection: &Value) -> String {
     format!(
         "{}/{}",
@@ -580,6 +636,9 @@ impl ServerConfig {
                     config["environment"]["capabilities"]["projectSettingsOverrides"] == true;
                 self.command_output_streaming =
                     config["environment"]["capabilities"]["commandOutputStreaming"] == true;
+                self.model_catalog_refresh =
+                    config["environment"]["capabilities"]["modelCatalogRefresh"] == true;
+                self.managed_policy = config["managedPolicy"].clone();
                 self.snooze_presets = config["settings"].get("snoozePresets").cloned();
                 self.settings = config["settings"].clone();
                 self.keybindings = config["keybindings"]
@@ -804,6 +863,7 @@ struct Run {
     provider_instance_id: String,
     model: Option<String>,
     active_attempt_id: Option<String>,
+    provider_thread_id: Option<String>,
     workspace_preparation: bool,
 }
 
@@ -1029,6 +1089,60 @@ impl ThreadView {
         }
         let unresponsive = !request?.raw["unresponsiveAt"].is_null();
         (active.is_some() || unresponsive).then_some((run, unresponsive))
+    }
+
+    /// Whether the thread has run at all (the web's `runtime !== null`).
+    pub fn has_runs(&self) -> bool {
+        !self.runs.is_empty()
+    }
+
+    /// `resolveThreadProviderSession`: the session the thread's provider thread runs in.
+    fn provider_session(&self) -> Option<&Value> {
+        let active = self.active_run().and_then(|id| self.runs.get(id));
+        let provider_thread = active
+            .and_then(|r| r.provider_thread_id.clone())
+            .or_else(|| {
+                self.app_thread["activeProviderThreadId"]
+                    .as_str()
+                    .map(str::to_owned)
+            });
+        let attached = provider_thread
+            .and_then(|id| self.provider_threads.get(&id))
+            .or_else(|| {
+                self.provider_threads.values().find(|t| {
+                    t["appThreadId"] == self.app_thread["id"] && t["providerSessionId"].is_string()
+                })
+            });
+        if let Some(session) = attached.and_then(|t| t["providerSessionId"].as_str()) {
+            return self.provider_sessions.iter().find(|s| s["id"] == session);
+        }
+        self.provider_sessions
+            .iter()
+            .rev()
+            .find(|s| s["status"] != "stopped" && s["status"] != "error")
+    }
+
+    /// `threadSupportsProviderHandoff`: a started thread may move to another provider.
+    pub fn supports_provider_handoff(&self) -> bool {
+        if self.app_thread.is_null() {
+            return false;
+        }
+        if let Some(session) = self.provider_session() {
+            return session["capabilities"]["sessions"]["supportsProviderSwitchingViaHandoff"]
+                == true;
+        }
+        if self.active_run().is_some() {
+            return false;
+        }
+        if self.app_thread["historyOrigin"] == "v1_import" || self.runs.is_empty() {
+            return true;
+        }
+        self.provider_threads.values().any(|t| {
+            Some(t["id"].as_str()) == Some(self.app_thread["activeProviderThreadId"].as_str())
+                && t["id"].is_string()
+                && t["appThreadId"] == self.app_thread["id"]
+                && t["providerInstanceId"] == self.app_thread["modelSelection"]["instanceId"]
+        })
     }
 
     /// The newest preparing, starting, running or waiting run (`resolveActiveThreadRun`).
@@ -1307,6 +1421,7 @@ impl ThreadView {
                         .to_owned(),
                     model: run["modelSelection"]["model"].as_str().map(str::to_owned),
                     active_attempt_id: run["activeAttemptId"].as_str().map(str::to_owned),
+                    provider_thread_id: run["providerThreadId"].as_str().map(str::to_owned),
                     workspace_preparation: run
                         .get("workspacePreparation")
                         .is_some_and(|w| !w.is_null()),

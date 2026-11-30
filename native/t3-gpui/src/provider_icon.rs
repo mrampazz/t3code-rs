@@ -141,6 +141,20 @@ impl AssetSource for Assets {
                 .find(|(n, _)| *n == name)
                 .map(|(_, bytes)| Cow::Borrowed(*bytes)));
         }
+        // Filled bolts for Fast (lucide has the outline only; the web fills it with CSS).
+        match path {
+            "icons/zap-fill.svg" => {
+                return Ok(Some(Cow::Borrowed(include_bytes!(
+                    "../assets/icons/zap-fill.svg"
+                ))));
+            }
+            "icons/zap-cut.svg" => {
+                return Ok(Some(Cow::Borrowed(include_bytes!(
+                    "../assets/icons/zap-cut.svg"
+                ))));
+            }
+            _ => {}
+        }
         if let Some(url) = path.strip_prefix("acp-icons/") {
             return Ok(ACP_SVGS.read().unwrap().get(url).cloned().map(Cow::Owned));
         }

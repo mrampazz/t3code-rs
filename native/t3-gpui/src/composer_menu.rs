@@ -412,7 +412,12 @@ impl T3App {
         lists
     }
 
-    fn fetch_workspace_snapshot(&mut self, instance: String, cwd: String, cx: &mut Context<Self>) {
+    pub(crate) fn fetch_workspace_snapshot(
+        &mut self,
+        instance: String,
+        cwd: String,
+        cx: &mut Context<Self>,
+    ) {
         let Some(client) = self.client() else {
             return;
         };

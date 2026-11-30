@@ -32,6 +32,9 @@ mod mermaid;
 mod messages;
 mod model;
 mod model_chips;
+mod model_picker;
+mod model_picker_view;
+mod model_traits;
 mod notices;
 mod notify;
 mod palette;
@@ -78,15 +81,13 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::dialog::DialogButtonProps;
 use gpui_kit::component::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
-use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
-use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::json;
 
-use model::{ThreadView, model_key};
+use model::ThreadView;
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
@@ -115,60 +116,6 @@ pub(crate) enum Route {
     Draft(String, String),
     Settings,
 }
-
-#[derive(Clone)]
-struct ModelOption {
-    title: SharedString,
-    model: SharedString,
-    key: SharedString,
-    entry: provider_icon::Entry,
-    badge: bool,
-}
-
-impl ModelOption {
-    fn icon(&self, surface: provider_icon::Surface) -> provider_icon::ProviderIcon {
-        provider_icon::ProviderIcon::new(&self.entry)
-            .size(px(16.))
-            .badge(self.badge, provider_icon::Badge::Bar)
-            .on(surface)
-    }
-}
-
-impl SearchableListItem for ModelOption {
-    type Value = SharedString;
-
-    /// "Provider · Model", so either name finds the row.
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-
-    fn value(&self) -> &SharedString {
-        &self.key
-    }
-
-    /// The trigger names the model beside its provider's logo, as the web's picker does.
-    fn display_title(&self) -> Option<AnyElement> {
-        Some(
-            h_flex()
-                .min_w_0()
-                .gap(px(6.))
-                .child(self.icon(provider_icon::Surface::Composer))
-                .child(div().min_w_0().truncate().child(self.model.clone()))
-                .into_any_element(),
-        )
-    }
-
-    /// `ModelListRow`: the logo names the provider, so the row shows the model alone.
-    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        h_flex()
-            .min_w_0()
-            .gap_2()
-            .child(self.icon(provider_icon::Surface::Popover))
-            .child(div().min_w_0().truncate().child(self.model.clone()))
-    }
-}
-
-type ModelPicker = SelectState<SearchableVec<ModelOption>>;
 
 enum Screen {
     Pair,
@@ -221,9 +168,14 @@ struct T3App {
     /// Provider banners dismissed this session (`provider_banner::banner_key`, per environment).
     dismissed_banners: std::collections::HashSet<String>,
     drafts: std::collections::HashMap<String, String>,
-    model_picker: Entity<ModelPicker>,
-    /// What the picker was last synced to: config revision and selected key.
-    picker_synced: (u64, String),
+    /// The open model picker; `None` while it is closed.
+    picker: Option<model_picker_view::PickerState>,
+    picker_search: Entity<InputState>,
+    /// A started thread's pick of another provider instance, sent with its next message.
+    pending_picks: std::collections::HashMap<String, serde_json::Value>,
+    /// The permissions chip's menu (shown while the mode differs from the default).
+    permissions_chip_open: bool,
+    permission_chip_preview: Option<&'static str>,
     /// Model chosen for the new-thread draft; `None` uses the default.
     draft_model: Option<serde_json::Value>,
     draft_runtime_mode: String,
@@ -392,15 +344,8 @@ impl T3App {
             state.set_auto_grow(1, 12, cx);
             state
         });
-        let model_picker = cx.new(|cx| {
-            SelectState::new(
-                SearchableVec::new(Vec::<ModelOption>::new()),
-                None,
-                window,
-                cx,
-            )
-            .searchable(true)
-        });
+        let picker_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t("Search models...")));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let project_path =
@@ -456,15 +401,11 @@ impl T3App {
                 window,
                 |this, _, e: &InputEvent, window, cx| this.on_palette_input(e, window, cx),
             ),
-            cx.subscribe_in(
-                &model_picker,
-                window,
-                |this, _, e: &SelectEvent<SearchableVec<ModelOption>>, _, cx| {
-                    if let SelectEvent::Confirm(Some(key)) = e {
-                        this.pick_model(key, cx);
-                    }
-                },
-            ),
+            cx.subscribe_in(&picker_search, window, |this, _, e: &InputEvent, _, cx| {
+                if matches!(e, InputEvent::Change) {
+                    this.on_picker_query(cx);
+                }
+            }),
             cx.subscribe_in(&pair_input, window, |this, _, e: &InputEvent, _, cx| {
                 if matches!(e, InputEvent::PressEnter { .. }) {
                     this.pair(cx);
@@ -512,8 +453,11 @@ impl T3App {
             working_open: false,
             dismissed_banners: Default::default(),
             drafts: composer::load_drafts(),
-            model_picker,
-            picker_synced: (u64::MAX, String::new()),
+            picker: None,
+            picker_search,
+            pending_picks: Default::default(),
+            permissions_chip_open: false,
+            permission_chip_preview: None,
             draft_model: None,
             draft_runtime_mode: "full-access".into(),
             draft_env_mode: "local".into(),
@@ -1021,6 +965,12 @@ impl T3App {
         if let Some(context) = context {
             command["context"] = context;
         }
+        let env = self.env().map(|e| e.key.clone()).unwrap_or_default();
+        if let Some(pick) = composer::draft_key(&env, Some(&thread_id), None)
+            .and_then(|key| self.pending_picks.remove(&key))
+        {
+            command["modelSelection"] = pick;
+        }
         self.dispatch(command, cx);
     }
 
@@ -1078,70 +1028,14 @@ impl T3App {
             .selected
             .as_ref()
             .and_then(|id| self.shell().threads.iter().find(|t| &t.id == id))?;
-        Some(thread.model_selection.clone())
-    }
-
-    fn pick_model(&mut self, key: &str, cx: &mut Context<Self>) {
-        let Some((_, selection)) = self
-            .config()
-            .model_options()
-            .into_iter()
-            .find(|(_, s)| model_key(s) == key)
-        else {
-            return;
-        };
-        if self.draft_project.is_some() {
-            self.draft_model = Some(selection);
-            return cx.notify();
-        }
-        if let Some(thread_id) = self.selected.clone() {
-            self.dispatch(
-                json!({ "type": "thread.model-selection.set", "threadId": thread_id, "modelSelection": selection }),
-                cx,
-            );
-        }
-    }
-
-    /// Select state needs a window, so the picker catches up with config and selection at render.
-    fn sync_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let key = self
-            .current_model()
-            .map(|m| model_key(&m))
-            .unwrap_or_default();
-        if self.picker_synced == (self.config().revision, key.clone()) {
-            return;
-        }
-        let entries = self.config().provider_entries();
-        let items: Vec<ModelOption> = self
-            .config()
-            .model_options()
-            .into_iter()
-            .filter_map(|(title, selection)| {
-                let entry = entries
-                    .iter()
-                    .find(|e| selection["instanceId"] == e.instance_id.as_str())?;
-                Some(ModelOption {
-                    model: title
-                        .rsplit(" · ")
-                        .next()
-                        .unwrap_or(&title)
-                        .to_owned()
-                        .into(),
-                    title: title.into(),
-                    key: model_key(&selection).into(),
-                    badge: entry.show_badge(&entries),
-                    entry: entry.clone(),
-                })
-            })
-            .collect();
-        let rebuild = self.picker_synced.0 != self.config().revision;
-        self.picker_synced = (self.config().revision, key.clone());
-        self.model_picker.update(cx, |picker, cx| {
-            if rebuild {
-                picker.set_items(SearchableVec::new(items), window, cx);
-            }
-            picker.set_selected_value(&SharedString::from(key), window, cx);
-        });
+        let env = self.env().map(|e| e.key.clone()).unwrap_or_default();
+        let key = composer::draft_key(&env, Some(&thread.id), None).unwrap_or_default();
+        Some(
+            self.pending_picks
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| thread.model_selection.clone()),
+        )
     }
 
     fn confirm_revert(
@@ -1341,6 +1235,7 @@ impl T3App {
             ("rightPanelOpen", self.panel.open),
             ("draftThreadRoute", self.draft_project.is_some()),
             ("isDesktop", true),
+            ("modelPickerOpen", self.picker.is_some()),
         ]);
         let Some(command) = keybindings::resolve(
             &self.keybinding_rules(),
@@ -1437,9 +1332,32 @@ impl T3App {
                     settings::theme_mode(&self.prefs) != gpui_kit::component::ThemeMode::Light;
                 self.set_theme(light, window, cx);
             }
+            "modelPicker.toggle" if thread.is_some() || self.draft_project.is_some() => {
+                self.toggle_model_picker(window, cx)
+            }
+            "modelPicker.previousProvider" | "modelPicker.nextProvider" => {
+                return self.step_picker_provider(
+                    command == "modelPicker.nextProvider",
+                    window,
+                    cx,
+                );
+            }
+            c if c.starts_with("modelPicker.jump.") => {
+                let Ok(n) = c["modelPicker.jump.".len()..].parse::<usize>() else {
+                    return false;
+                };
+                return self.jump_picker_model(n, cx);
+            }
+            "composer.effort" if thread.is_some() || self.draft_project.is_some() => {
+                self.open_picker_to_effort(window, cx)
+            }
+            "composer.increaseEffort" | "composer.decreaseEffort"
+                if thread.is_some() || self.draft_project.is_some() =>
+            {
+                return self.step_effort(command == "composer.increaseEffort", window, cx);
+            }
             "composer.mode" if thread.is_some() || self.draft_project.is_some() => {
-                let (_, mode) = self.current_modes();
-                self.set_interaction_mode(if mode == "plan" { "default" } else { "plan" }, cx);
+                self.open_permissions(window, cx)
             }
             "chat.newLocal" => {
                 let env = self.env().map(|e| e.key.clone());
@@ -2667,7 +2585,6 @@ impl T3App {
 
 impl Render for T3App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_picker(window, cx);
         self.sync_panel(window, cx);
         self.sync_composer_draft(window, cx);
         self.sync_transcript();
@@ -2696,6 +2613,18 @@ impl Render for T3App {
                 if this.add_menu_open && this.surface_pick_key(e, cx) {
                     cx.stop_propagation();
                     return;
+                }
+                if this.picker.is_some() && this.picker_key(e, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
+                if this.permissions_chip_open {
+                    let m = &e.keystroke.modifiers;
+                    let plain = !(m.platform || m.control || m.alt);
+                    if this.permissions_key(&e.keystroke.key, plain, false, cx) {
+                        cx.stop_propagation();
+                        return;
+                    }
                 }
                 if matches!(this.screen, Screen::Connected) && this.run_shortcut(e, window, cx) {
                     cx.stop_propagation();
