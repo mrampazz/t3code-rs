@@ -45,6 +45,8 @@ pub(crate) struct PaletteRow {
     pub detail: String,
     pub action: PaletteAction,
     pub shortcut: Option<String>,
+    /// A thread's harness (`ThreadCommandSubtitle`), after its project.
+    pub provider: Option<crate::provider_icon::Entry>,
 }
 
 impl T3App {
@@ -126,6 +128,24 @@ impl T3App {
         let shells: Vec<&crate::model::Shell> = self.envs.iter().map(|e| &e.shell).collect();
         let active = self.env().map(|e| e.key.clone()).unwrap_or_default();
         let mut rows = palette_rows(&shells, &self.palette_matches, &active, &query, title_of);
+        for row in &mut rows {
+            let PaletteAction::Open(env, id) = &row.action else {
+                continue;
+            };
+            let Some(env) = self.envs.iter().find(|e| &e.key == env) else {
+                continue;
+            };
+            let thread = env
+                .shell
+                .threads
+                .iter()
+                .chain(&env.shell.archived)
+                .find(|t| &t.id == id);
+            row.provider = thread
+                .and_then(|t| t.provider_stack().pop())
+                .filter(|instance| !instance.is_empty())
+                .map(|instance| env.config.provider_entry(&instance));
+        }
         let thread = self.selected.is_some();
         let mut commands = vec![];
         if thread {
@@ -186,6 +206,7 @@ impl T3App {
                         _ => None,
                     },
                     action,
+                    provider: None,
                 }),
         );
         rows.truncate(MAX_ROWS);
@@ -271,12 +292,31 @@ impl T3App {
                                     .hover(|r| r.bg(c.list_hover))
                                     .child(div().flex_1().truncate().text_sm().child(row.label))
                                     .child(
-                                        div()
+                                        h_flex()
                                             .max_w(px(260.))
-                                            .truncate()
+                                            .gap_1()
                                             .text_xs()
-                                            .text_color(c.muted_foreground)
-                                            .child(row.detail),
+                                            .text_color(c.muted_foreground.opacity(0.7))
+                                            .child(div().min_w_0().truncate().child(row.detail))
+                                            .children(row.provider.map(|entry| {
+                                                h_flex()
+                                                    .flex_none()
+                                                    .gap_1()
+                                                    .child(
+                                                        div()
+                                                            .text_color(
+                                                                c.muted_foreground.opacity(0.5),
+                                                            )
+                                                            .child("·"),
+                                                    )
+                                                    .child(
+                                                        crate::provider_icon::ProviderIcon::new(
+                                                            &entry,
+                                                        )
+                                                        .size(px(12.))
+                                                        .opacity(0.7),
+                                                    )
+                                            })),
                                     )
                                     .children(row.shortcut.map(|keys| {
                                         div().text_xs().text_color(c.muted_foreground).child(keys)
@@ -330,6 +370,7 @@ pub(crate) fn palette_rows(
                     detail: project_title(shell, &t.project_id),
                     action: PaletteAction::Open(t.env.clone(), t.id.clone()),
                     shortcut: None,
+                    provider: None,
                 })
         })
         .collect();
@@ -346,6 +387,7 @@ pub(crate) fn palette_rows(
             detail: m["snippet"].as_str().unwrap_or("").replace('\n', " "),
             action,
             shortcut: None,
+            provider: None,
         });
     }
     for shell in shells {
@@ -357,6 +399,7 @@ pub(crate) fn palette_rows(
                     detail: "Command".into(),
                     action: PaletteAction::NewThread(shell.env.clone(), p.id.clone()),
                     shortcut: None,
+                    provider: None,
                 });
             }
         }
