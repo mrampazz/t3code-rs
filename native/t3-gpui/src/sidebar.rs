@@ -475,6 +475,23 @@ mod tests {
     }
 
     #[test]
+    fn provider_stack_keeps_two_earlier_instances() {
+        let idle = thread(
+            "a",
+            json!({"modelSelection": {"instanceId": "codex", "model": "m"},
+            "providerInstanceHistory": ["codex"]}),
+        );
+        assert_eq!(idle.provider_stack(), ["codex"]);
+        let ran = thread(
+            "b",
+            json!({"modelSelection": {"instanceId": "codex", "model": "m"},
+            "latestRunId": "r", "providerInstanceId": "pi",
+            "providerInstanceHistory": ["a", "b", "c", "pi"]}),
+        );
+        assert_eq!(ran.provider_stack(), ["b", "c", "pi"]);
+    }
+
+    #[test]
     fn derives_project_identity_like_the_web() {
         use super::{compact_age, monogram, project_color_index};
         assert_eq!(monogram("server"), "SR");

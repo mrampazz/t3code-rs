@@ -1715,6 +1715,14 @@ impl T3App {
         });
         let web = web_theme::current(cx);
         let muted = web.secondary_label;
+        let providers = env.map(|e| e.config.provider_entries()).unwrap_or_default();
+        let stack = provider_stack(thread, &providers);
+        // Only the trailing icons would remain, so they move up to the title line instead.
+        let (title_stack, meta_stack) = if machine.is_some() {
+            (None, stack)
+        } else {
+            (stack, None)
+        };
         v_flex()
             .id(SharedString::from(format!("thread-{id}")))
             .my(px(2.))
@@ -1755,13 +1763,20 @@ impl T3App {
                     }),
             )
             .child(
-                div()
+                h_flex()
                     .mt(px(2.))
-                    .truncate()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if archived { muted } else { theme.foreground })
-                    .child(thread.title.clone()),
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if archived { muted } else { theme.foreground })
+                            .child(thread.title.clone()),
+                    )
+                    .children(title_stack),
             )
             .children(machine.map(|(icon, name)| {
                 h_flex()
@@ -1771,6 +1786,7 @@ impl T3App {
                     .text_color(muted)
                     .child(ui::icon(icon).size(px(14.)).text_color(muted.opacity(0.8)))
                     .child(div().flex_1().min_w_0().truncate().child(name))
+                    .children(meta_stack)
             }))
             .on_click(cx.listener({
                 let (env_key, id) = (env_key.clone(), id.clone());
@@ -2770,6 +2786,36 @@ fn backoff(attempt: u32) -> Duration {
         .unwrap_or_default()
         .subsec_nanos();
     Duration::from_millis(cap / 2 + u64::from(nanos) % (cap / 2 + 1))
+}
+
+/// `SidebarProviderStack`: earlier instances small and grey, then the current one with its badge.
+fn provider_stack(
+    thread: &model::ThreadShell,
+    entries: &[provider_icon::Entry],
+) -> Option<AnyElement> {
+    let stack = thread.provider_stack();
+    let (current, earlier) = stack.split_last()?;
+    let current = entries.iter().find(|e| &e.instance_id == current)?;
+    let icon = provider_icon::ProviderIcon::new(current)
+        .size(px(14.))
+        .badge(current.show_badge(entries), provider_icon::Badge::Compact)
+        .opacity(0.6);
+    Some(
+        h_flex()
+            .flex_none()
+            .gap(px(6.))
+            .children(earlier.iter().filter_map(|id| {
+                let entry = entries.iter().find(|e| &e.instance_id == id)?;
+                Some(
+                    provider_icon::ProviderIcon::new(entry)
+                        .size(px(12.))
+                        .opacity(0.35)
+                        .grayscale(),
+                )
+            }))
+            .child(icon)
+            .into_any_element(),
+    )
 }
 
 #[cfg(test)]

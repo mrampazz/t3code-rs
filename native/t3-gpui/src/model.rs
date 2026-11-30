@@ -120,6 +120,12 @@ pub struct ThreadShell {
     /// `OrchestrationV2AppThreadLineage`.
     #[serde(default)]
     pub lineage: Value,
+    /// The instance the latest run used.
+    #[serde(default)]
+    pub provider_instance_id: Option<String>,
+    /// Instances earlier runs handed off from, oldest first.
+    #[serde(default)]
+    pub provider_instance_history: Vec<String>,
     /// `OrchestrationV2LimitRecovery`, or null.
     #[serde(default)]
     pub limit_recovery: Value,
@@ -151,6 +157,32 @@ impl ThreadShell {
             (Some(_), None) => true,
             _ => false,
         }
+    }
+
+    /// `resolveThreadProviderStack`: up to two earlier instances, then the current one.
+    pub fn provider_stack(&self) -> Vec<String> {
+        let current = self
+            .latest_run_id
+            .as_ref()
+            .and(self.provider_instance_id.clone())
+            .or_else(|| {
+                self.model_selection["instanceId"]
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        let previous: Vec<&String> = self
+            .provider_instance_history
+            .iter()
+            .filter(|id| **id != current)
+            .collect();
+        let skip = previous.len().saturating_sub(2);
+        previous
+            .into_iter()
+            .skip(skip)
+            .cloned()
+            .chain([current])
+            .collect()
     }
 
     /// `isListedThreadLineage`: subagents, side chats and workflow steps live inside their
