@@ -1,6 +1,7 @@
 // Generates `assets/providers/*.svg`, each driver's logo as `ProviderInstanceIcon` draws it:
 // Icons.tsx marks rendered with React, and each provider package's `icon`. Theme-colored
-// logos get `-light` and `-dark` files. Usage (Node 26): node native/t3-gpui/scripts/provider-logos.ts
+// logos get `-light` and `-dark` files; `src/provider_icon.rs` embeds them. Usage (Node 26):
+// node native/t3-gpui/scripts/provider-logos.ts
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";

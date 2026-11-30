@@ -419,6 +419,11 @@ pub struct Provider {
     #[serde(default)]
     pub display_name: Option<String>,
     #[serde(default)]
+    pub accent_color: Option<String>,
+    /// A driver-supplied remote icon (ACP registry agents).
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    #[serde(default)]
     pub availability: Value,
     #[serde(default)]
     pub enabled: bool,

@@ -38,6 +38,7 @@ mod plans;
 mod project_settings;
 mod projects;
 mod provider_banner;
+mod provider_icon;
 mod provider_setup;
 mod pull_requests;
 mod queue;
@@ -2673,7 +2674,7 @@ fn main() {
         .ok();
     gpui_kit::application()
         // The whole Lucide catalog, as the web has (`lucide-react`); the default set has 101.
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(provider_icon::Assets)
         .with_http_client(media::ImageHttp::new())
         .run(|cx| {
             gpui_kit::init(cx);

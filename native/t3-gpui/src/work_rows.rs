@@ -3109,27 +3109,9 @@ fn generic_command_label(status: &str) -> String {
     })
 }
 
-/// `PROVIDER_DISPLAY_NAMES`.
-fn provider_display_name(driver: &str) -> Option<&'static str> {
-    Some(match driver {
-        "antigravity" => "Antigravity",
-        "codex" => "Codex",
-        "claudeAgent" => "Claude",
-        "cursor" => "Cursor",
-        "grok" => "Grok",
-        "fx" => "fx",
-        "kiro" => "Kiro",
-        "muse" => "Muse Code",
-        "acpRegistry" => "ACP Registry",
-        "pi" => "Pi",
-        "opencode" => "OpenCode",
-        _ => return None,
-    })
-}
-
 /// `presentProviderStarting`: the step a launching provider reports.
 fn provider_starting_label(driver: Option<&str>, phase: Option<&str>) -> String {
-    let Some(provider) = driver.and_then(provider_display_name) else {
+    let Some(provider) = driver.and_then(crate::provider_icon::driver_display_name) else {
         return tc("Starting", "a provider is launching");
     };
     tv(
@@ -3462,7 +3444,6 @@ impl T3App {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tokens = crate::web_theme::current(cx);
-        let dark = cx.theme().mode.is_dark();
         let starting = self.run_activity().provider_starting;
         let text = starting
             .as_ref()
@@ -3480,7 +3461,7 @@ impl T3App {
         let color = self.swept_icon_color(&key, sweep, cx);
         let logo = starting.as_ref().and_then(|(instance, driver, _)| {
             let driver = driver.as_deref()?;
-            Some(self.provider_starting_icon(instance, driver, dark))
+            Some(self.provider_starting_icon(instance, driver))
         });
         let icon = match logo {
             Some(logo) => div()
@@ -3531,75 +3512,20 @@ impl T3App {
     }
 
     /// `ProviderStartingIcon`: the instance's logo, or its ACP registry agent's icon.
-    fn provider_starting_icon(&self, instance: &str, driver: &str, dark: bool) -> AnyElement {
-        if driver == "acpRegistry" {
-            let config = &self.config().settings["providerInstances"][instance]["config"];
-            let registry = (config["source"] != "local")
-                .then(|| {
-                    config["registryIconUrl"]
-                        .as_str()
-                        .filter(|u| u.starts_with("https://cdn.agentclientprotocol.com/"))
-                        .map(str::to_owned)
-                        .or_else(|| {
-                            config["agentId"]
-                                .as_str()
-                                .map(str::trim)
-                                .filter(|id| {
-                                    !id.is_empty()
-                                        && id.chars().next().is_some_and(|c| {
-                                            c.is_ascii_lowercase() || c.is_ascii_digit()
-                                        })
-                                        && id.chars().all(|c| {
-                                            c.is_ascii_lowercase()
-                                                || c.is_ascii_digit()
-                                                || "._-".contains(c)
-                                        })
-                                })
-                                .map(|id| {
-                                    format!(
-                                        "https://cdn.agentclientprotocol.com/registry/v1/latest/{id}.svg"
-                                    )
-                                })
-                        })
-                })
-                .flatten();
-            if let Some(url) = registry {
-                let driver = driver.to_owned();
-                return img(SharedUri::from(url))
-                    .size(px(16.))
-                    .with_fallback(move || match crate::ui::provider_logo(&driver, dark) {
-                        Some(logo) => logo.into_any_element(),
-                        None => div().into_any_element(),
-                    })
-                    .into_any_element();
-            }
-        }
-        match crate::ui::provider_logo(driver, dark) {
-            Some(logo) => logo.into_any_element(),
-            None => {
-                // `providerInstanceInitials` of the provider's name.
-                let name = self
-                    .config()
-                    .providers
-                    .iter()
-                    .find(|p| p.instance_id == instance)
-                    .and_then(|p| p.display_name.clone())
-                    .or_else(|| provider_display_name(driver).map(str::to_owned))
-                    .unwrap_or_default();
-                let initials: String = name
-                    .split_whitespace()
-                    .filter_map(|w| w.chars().next())
-                    .take(2)
-                    .collect::<String>()
-                    .to_uppercase();
-                div()
-                    .text_size(px(9.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_height(px(9.))
-                    .child(initials)
-                    .into_any_element()
-            }
-        }
+    fn provider_starting_icon(&self, instance: &str, driver: &str) -> AnyElement {
+        let config = self.config();
+        let mut entry = config
+            .providers
+            .iter()
+            .find(|p| p.instance_id == instance)
+            .map_or_else(
+                || crate::provider_icon::Entry::unknown(instance, Some(driver)),
+                |p| crate::provider_icon::Entry::new(p, &config.settings),
+            );
+        entry.driver = driver.to_owned();
+        crate::provider_icon::ProviderIcon::new(&entry)
+            .size(px(16.))
+            .into_any_element()
     }
 }
 

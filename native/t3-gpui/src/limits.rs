@@ -258,7 +258,7 @@ impl T3App {
         }
         let dark = cx.theme().mode.is_dark();
         let icon = if chatgpt {
-            crate::ui::provider_logo("openai", dark)
+            crate::provider_icon::logo("openai", dark)
                 .map(|logo| logo.size(px(12.)).into_any_element())
         } else {
             None
