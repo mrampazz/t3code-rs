@@ -249,13 +249,17 @@ impl T3App {
         let expanded = self.expanded.contains(&key);
         let folded = tall && !expanded;
         let markdown = crate::code_block::with_code_blocks(
-            TextView::markdown(SharedString::from(item.id.clone()), hard_breaks(text)),
+            TextView::markdown(
+                SharedString::from(item.id.clone()),
+                crate::model_chips::link_mentions(&hard_breaks(text)).into_owned(),
+            ),
             item.id.clone().into(),
             cx.weak_entity(),
             false,
         )
         .plugin(crate::thread_chips::ThreadChips(cx.weak_entity()))
         .plugin(crate::file_chips::FileChips(cx.weak_entity()))
+        .plugin(crate::model_chips::ModelChips(cx.weak_entity()))
         .style(crate::ui::markdown_style(cx))
         .on_link_click(crate::timeline::open_link)
         .selectable(true);
@@ -342,8 +346,10 @@ impl T3App {
             crate::directives::with_templates(
                 crate::mermaid::with_mermaid(TextView::markdown(
                     SharedString::from(item.id.clone()),
-                    self.resolve_images(&crate::directives::for_display(item.str("text")), cx)
-                        .into_owned(),
+                    crate::model_chips::link_mentions(
+                        &self.resolve_images(&crate::directives::for_display(item.str("text")), cx),
+                    )
+                    .into_owned(),
                 )),
                 cx.weak_entity(),
             ),
@@ -353,6 +359,7 @@ impl T3App {
         )
         .plugin(crate::thread_chips::ThreadChips(cx.weak_entity()))
         .plugin(crate::file_chips::FileChips(cx.weak_entity()))
+        .plugin(crate::model_chips::ModelChips(cx.weak_entity()))
         .style(crate::ui::markdown_style(cx))
         .on_link_click(crate::timeline::open_link);
         let group: SharedString = format!("assistant-row-{}", item.id).into();

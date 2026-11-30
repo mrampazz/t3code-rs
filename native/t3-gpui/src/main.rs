@@ -30,6 +30,7 @@ mod menus;
 mod mermaid;
 mod messages;
 mod model;
+mod model_chips;
 mod notices;
 mod notify;
 mod palette;

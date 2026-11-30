@@ -65,6 +65,23 @@ pub struct MenuItem {
     pub action: Option<&'static str>,
     /// A context record (`ThreadContextRecord`) the message carries when the insert stays in it.
     pub context: Option<Value>,
+    pub icon: MenuIcon,
+}
+
+/// What leads a row (web: `ComposerCommandMenu`'s per-type icon).
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuIcon {
+    None,
+    Lucide(&'static str),
+    File(String),
+    Provider(crate::provider_icon::Entry),
+}
+
+/// A model an `@` mention can name: its display name, slug and provider.
+pub struct ModelMention {
+    pub name: String,
+    pub slug: String,
+    pub provider: crate::provider_icon::Entry,
 }
 
 /// `fnv1a64` from `shared/composerContextReferences.ts`, over UTF-16 code units like JS.
@@ -143,7 +160,7 @@ pub fn context_label(label: &str, kind: &str) -> String {
 pub fn mention_items(
     query: &str,
     threads: &[(String, String, String)],
-    models: &[(String, String, String)],
+    models: &[ModelMention],
 ) -> Vec<MenuItem> {
     let q = query.to_lowercase();
     let hit = |s: &str| q.is_empty() || s.to_lowercase().contains(&q);
@@ -163,18 +180,21 @@ pub fn mention_items(
                     serde_json::json!({ "version": 1, "kind": "thread", "contextId": context_id,
                 "label": label, "environmentId": env, "threadId": id, "title": label }),
                 ),
+                icon: MenuIcon::Lucide("messages-square"),
             }
         });
+    // `matchComposerModelItems`: the model's name, described by its provider.
     let models = models
         .iter()
-        .filter(|(label, _, slug)| hit(label) || hit(slug))
+        .filter(|m| hit(&m.name) || hit(&m.slug) || hit(&m.provider.display_name))
         .take(5)
-        .map(|(label, instance, slug)| MenuItem {
-            label: label.clone(),
-            detail: "Model".into(),
-            insert: format!("model:{instance}/{slug} "),
+        .map(|m| MenuItem {
+            label: m.name.clone(),
+            detail: m.provider.display_name.clone(),
+            insert: format!("model:{}/{} ", m.provider.instance_id, m.slug),
             action: None,
             context: None,
+            icon: MenuIcon::Provider(m.provider.clone()),
         });
     threads.chain(models).collect()
 }
@@ -211,6 +231,7 @@ pub fn command_items(trigger: &Trigger, commands: &[Value], skills: &[Value]) ->
                 insert: String::new(),
                 action: Some(name),
                 context: None,
+                icon: MenuIcon::None,
             });
         }
         for c in commands {
@@ -223,6 +244,7 @@ pub fn command_items(trigger: &Trigger, commands: &[Value], skills: &[Value]) ->
                 insert: format!("/{name} "),
                 action: None,
                 context: None,
+                icon: MenuIcon::None,
             });
         }
     }
@@ -244,6 +266,7 @@ pub fn command_items(trigger: &Trigger, commands: &[Value], skills: &[Value]) ->
             insert: format!("${name} "),
             action: None,
             context: None,
+            icon: MenuIcon::None,
         });
     }
     items.sort_by_key(|i| !i.label[1..].to_lowercase().starts_with(&q));
@@ -301,6 +324,11 @@ pub fn path_items(entries: &[Value]) -> Vec<MenuItem> {
                 insert: format!("{} ", file_link(path)),
                 action: None,
                 context: None,
+                icon: if dir {
+                    MenuIcon::Lucide("folder")
+                } else {
+                    MenuIcon::File(path.to_owned())
+                },
             })
         })
         .collect()
@@ -417,16 +445,21 @@ impl T3App {
             .filter(|t| t.is_listed() && self.selected.as_deref() != Some(t.id.as_str()))
             .map(|t| (env.clone(), t.id.clone(), t.title.clone()))
             .collect();
-        let models: Vec<(String, String, String)> = self
+        let entries = self.config().provider_entries();
+        let models: Vec<ModelMention> = self
             .config()
             .model_options()
             .into_iter()
             .filter_map(|(label, sel)| {
-                Some((
-                    label,
-                    sel["instanceId"].as_str()?.to_owned(),
-                    sel["model"].as_str()?.to_owned(),
-                ))
+                let provider = entries
+                    .iter()
+                    .find(|e| sel["instanceId"] == e.instance_id.as_str())?
+                    .clone();
+                Some(ModelMention {
+                    name: label.rsplit(" · ").next().unwrap_or(&label).to_owned(),
+                    slug: sel["model"].as_str()?.to_owned(),
+                    provider,
+                })
             })
             .collect();
         mention_items(query, &threads, &models)
@@ -537,6 +570,7 @@ impl T3App {
                     .cursor_pointer()
                     .when(i == self.menu_index, |r| r.bg(c.list_active))
                     .hover(|r| r.bg(c.list_hover))
+                    .children(menu_icon(&item.icon, cx))
                     .child(
                         div()
                             .font_family(cx.theme().mono_font_family.clone())
@@ -555,6 +589,25 @@ impl T3App {
                     )
             }))
     }
+}
+
+fn menu_icon(icon: &MenuIcon, cx: &App) -> Option<AnyElement> {
+    let secondary = crate::web_theme::current(cx).secondary_label;
+    Some(match icon {
+        MenuIcon::None => return None,
+        MenuIcon::Lucide(name) => crate::ui::icon(name)
+            .size(px(16.))
+            .text_color(secondary)
+            .into_any_element(),
+        MenuIcon::File(path) => {
+            let (svg, _) = crate::file_icons::for_file(path, cx.theme().mode.is_dark());
+            crate::ui::svg_image(svg, cx).into_any_element()
+        }
+        MenuIcon::Provider(entry) => crate::provider_icon::ProviderIcon::new(entry)
+            .size(px(16.))
+            .on(crate::provider_icon::Surface::Popover)
+            .into_any_element(),
+    })
 }
 
 #[cfg(test)]
@@ -579,7 +632,11 @@ mod tests {
             "thread:abc".to_owned(),
             "Fix [login]".to_owned(),
         )];
-        let models = [("Opus".to_owned(), "claude".to_owned(), "opus".to_owned())];
+        let models = [super::ModelMention {
+            name: "Opus".to_owned(),
+            slug: "opus".to_owned(),
+            provider: crate::provider_icon::Entry::unknown("claude", Some("claudeAgent")),
+        }];
         let items = mention_items("", &threads, &models);
         let id = context_id("thread", "thread:abc");
         assert_eq!(
