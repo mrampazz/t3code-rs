@@ -1,7 +1,7 @@
 //! Settings view (web: `apps/web/src/components/settings/`). Server settings come from the
 //! config stream and change through `server.updateSettings`; appearance is a client preference.
 
-use crate::i18n::{t, tv};
+use crate::i18n::{t, tc, tv};
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -278,12 +278,9 @@ impl T3App {
         });
     }
 
-    fn add_provider_instance(
-        &mut self,
-        driver: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// `AddProviderInstanceDialog`'s provider step: the drivers as logo cards, the rarer ones
+    /// behind "Show more", then the instance's name.
+    fn add_provider_instance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::component::WindowExt;
         use gpui_kit::component::dialog::DialogButtonProps;
         use gpui_kit::component::input::{Input, InputState};
@@ -294,13 +291,122 @@ impl T3App {
             .map(|p| p.instance_id.clone())
             .collect();
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(t("Name")));
+        let picked = cx.new(|_| (DRIVER_OPTIONS[0].0.to_owned(), false));
         let app = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let (app, input, driver, taken) =
-                (app.clone(), input.clone(), driver.clone(), taken.clone());
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let (app, input, taken) = (app.clone(), input.clone(), taken.clone());
+            let (driver, more) = picked.read(cx).clone();
+            let grid = |featured: bool, cx: &App| {
+                let c = cx.theme().colors;
+                let options = DRIVER_OPTIONS.iter().filter(move |o| o.2 == featured);
+                div().grid().grid_cols(2).gap_2().children(options.map(
+                    |&(kind, label, _, badge)| {
+                        let checked = driver == kind;
+                        let picked = picked.clone();
+                        h_flex()
+                            .id(SharedString::from(format!("add-driver-{kind}")))
+                            .gap_3()
+                            .px_3()
+                            .py_3()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .bg(if checked {
+                                c.primary.opacity(0.15)
+                            } else {
+                                c.foreground.opacity(0.03)
+                            })
+                            .border_color(if checked {
+                                c.primary
+                            } else {
+                                c.foreground.opacity(0.05)
+                            })
+                            .map(|d| if checked { d.border_2() } else { d.border_1() })
+                            .when(!checked, |d| d.hover(|d| d.bg(c.foreground.opacity(0.05))))
+                            .child(
+                                crate::provider_icon::ProviderIcon::new(
+                                    &crate::provider_icon::Entry::unknown(kind, Some(kind)),
+                                )
+                                .size(px(16.)),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(c.foreground)
+                                    .child(label),
+                            )
+                            .when(checked, |d| {
+                                d.child(
+                                    div()
+                                        .size(px(20.))
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_full()
+                                        .bg(c.primary)
+                                        .text_color(c.primary_foreground)
+                                        .child(crate::ui::icon("check").size(px(14.))),
+                                )
+                            })
+                            .children(badge.map(|b| {
+                                div()
+                                    .flex_none()
+                                    .px_1()
+                                    .rounded_sm()
+                                    .text_xs()
+                                    .bg(c.warning.opacity(0.15))
+                                    .text_color(c.warning)
+                                    .child(t(b))
+                            }))
+                            .on_click(move |_, window, cx| {
+                                picked.update(cx, |p, _| p.0 = kind.to_owned());
+                                window.refresh();
+                            })
+                    },
+                ))
+            };
+            let toggle = picked.clone();
+            let label = |text: String, cx: &App| {
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(cx.theme().colors.foreground)
+                    .child(text)
+            };
+            let ok_driver = driver.clone();
             dialog
-                .title(format!("{} · {driver}", t("Add provider instance")))
-                .child(Input::new(&input))
+                .title(t("Add provider instance"))
+                .w(px(560.))
+                .child(
+                    v_flex()
+                        .gap_2()
+                        .child(label(tc("Provider", "wizard step"), cx))
+                        .child(grid(true, cx))
+                        .child(
+                            div().pt_2().child(
+                                Button::new("add-driver-more")
+                                    .xsmall()
+                                    .ghost()
+                                    .label(t(if more { "Show less" } else { "Show more" }))
+                                    .icon(crate::ui::icon(if more {
+                                        "chevron-up"
+                                    } else {
+                                        "chevron-down"
+                                    }))
+                                    .on_click(move |_, window, cx| {
+                                        toggle.update(cx, |p, _| p.1 = !p.1);
+                                        window.refresh();
+                                    }),
+                            ),
+                        )
+                        .when(more, |col| col.child(div().pt_2().child(grid(false, cx))))
+                        .child(div().pt_4().child(label(t("Name"), cx)))
+                        .child(Input::new(&input)),
+                )
                 .button_props(
                     DialogButtonProps::default()
                         .ok_text(t("Add"))
@@ -311,6 +417,7 @@ impl T3App {
                     if name.is_empty() {
                         return false;
                     }
+                    let driver = ok_driver.clone();
                     let id = new_instance_id(&driver, &name, &taken);
                     let mutation = json!({ "operation": "create", "instanceId": id,
                         "instance": { "driver": driver, "displayName": name, "enabled": true } });
@@ -918,14 +1025,6 @@ impl T3App {
                     .iter()
                     .map(|p| self.render_provider_card(p, &settings, cx))
                     .collect();
-                let mut drivers: Vec<String> = self
-                    .config()
-                    .providers
-                    .iter()
-                    .map(|p| p.driver.clone())
-                    .collect();
-                drivers.sort();
-                drivers.dedup();
                 let add_app = cx.entity().downgrade();
                 out.push(
                     div()
@@ -935,24 +1034,12 @@ impl T3App {
                                 .small()
                                 .outline()
                                 .label(t("Add provider instance"))
-                                .dropdown_menu(move |mut menu, _, _| {
-                                    for driver in &drivers {
-                                        let (app, driver) = (add_app.clone(), driver.clone());
-                                        menu =
-                                            menu.item(PopupMenuItem::new(driver.clone()).on_click(
-                                                move |_, window, cx| {
-                                                    app.update(cx, |this, cx| {
-                                                        this.add_provider_instance(
-                                                            driver.clone(),
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    })
-                                                    .ok();
-                                                },
-                                            ));
-                                    }
-                                    menu
+                                .on_click(move |_, window, cx| {
+                                    add_app
+                                        .update(cx, |this, cx| {
+                                            this.add_provider_instance(window, cx)
+                                        })
+                                        .ok();
                                 }),
                         )
                         .into_any_element(),
@@ -1339,11 +1426,23 @@ impl T3App {
                 .child(self.render_provider_setup(p, cx))
                 .into_any_element(),
         );
-        settings_section(
-            p.display_name
-                .clone()
-                .unwrap_or_else(|| p.instance_id.clone())
-                .as_str(),
+        // `ProviderInstanceCard`'s title icon: the badge shows only for an accent.
+        let entry = crate::provider_icon::Entry::new(p, &self.config().settings);
+        let icon = crate::provider_icon::ProviderIcon::new(&entry)
+            .size(px(16.))
+            .opacity(0.8)
+            .badge(entry.accent.is_some(), crate::provider_icon::Badge::Bar);
+        titled_section(
+            entry.display_name.clone(),
+            Some(
+                div()
+                    .size(px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon)
+                    .into_any_element(),
+            ),
             rows,
             cx,
         )
@@ -1586,7 +1685,31 @@ fn setting_row(
 }
 
 /// A titled card of rows divided by rules (web: `SettingsSection`).
+/// `providerClients.definitions` minus the ACP Registry: driver, label, featured, badge.
+const DRIVER_OPTIONS: &[(&str, &str, bool, Option<&str>)] = &[
+    ("codex", "Codex", true, None),
+    ("claudeAgent", "Claude", true, None),
+    ("cursor", "Cursor", true, None),
+    ("grok", "Grok", true, None),
+    ("fx", "fx", false, None),
+    ("opencode", "OpenCode", true, None),
+    ("antigravity", "Antigravity", true, None),
+    ("kiro", "Kiro", false, Some("Early Access")),
+    ("muse", "Muse Code", true, None),
+    ("pi", "Pi", true, None),
+];
+
 fn settings_section(title: &str, rows: Vec<AnyElement>, cx: &App) -> AnyElement {
+    titled_section(t(title), None, rows, cx)
+}
+
+/// A section whose heading leads with an icon (the provider cards' logo).
+fn titled_section(
+    title: String,
+    icon: Option<AnyElement>,
+    rows: Vec<AnyElement>,
+    cx: &App,
+) -> AnyElement {
     let c = cx.theme().colors;
     if rows.is_empty() {
         return div().into_any_element();
@@ -1596,11 +1719,13 @@ fn settings_section(title: &str, rows: Vec<AnyElement>, cx: &App) -> AnyElement 
         .pt_8()
         .gap_3()
         .child(
-            div()
+            h_flex()
                 .px_1()
+                .gap_2()
                 .text_size(px(18.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(t(title)),
+                .children(icon)
+                .child(title),
         )
         .child(
             v_flex()
