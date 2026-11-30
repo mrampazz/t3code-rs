@@ -848,6 +848,8 @@ pub struct ThreadView {
     provider_turns: HashMap<String, Value>,
     /// `providerThreads` by id: which provider session an item's provider thread ran in.
     provider_threads: HashMap<String, Value>,
+    /// Root turns outside any run, in order: a provider-native subagent's own work.
+    native_turns: Vec<Value>,
 }
 
 fn projected_rows(rows: &Value) -> Vec<Row> {
@@ -1209,6 +1211,10 @@ impl ThreadView {
                 }
                 self.rows = projected_rows(&projection["visibleTurnItems"]);
                 self.app_thread = projection["thread"].clone();
+                self.native_turns.clear();
+                for node in projection["nodes"].as_array().into_iter().flatten() {
+                    self.apply_node(node);
+                }
                 self.provider_sessions = projection["providerSessions"]
                     .as_array()
                     .cloned()
@@ -1239,6 +1245,7 @@ impl ThreadView {
                     }
                     Some("run.created" | "run.updated") => self.apply_run(payload),
                     Some("message.updated") => self.apply_message(payload),
+                    Some("node.updated") => self.apply_node(payload),
                     Some(kind) if kind.starts_with("thread.") && payload["id"].is_string() => {
                         self.app_thread = payload.clone();
                     }
@@ -1306,6 +1313,37 @@ impl ThreadView {
                 },
             );
         }
+    }
+
+    fn apply_node(&mut self, node: &Value) {
+        if node["kind"] != "root_turn" || !node["runId"].is_null() {
+            return;
+        }
+        match self.native_turns.iter_mut().find(|n| n["id"] == node["id"]) {
+            Some(known) => *known = node.clone(),
+            None => self.native_turns.push(node.clone()),
+        }
+    }
+
+    /// `isProviderNativeSubagentThread`: the provider runs it; it takes no messages.
+    pub fn is_native_subagent(&self) -> bool {
+        self.app_thread["lineage"]["relationshipToParent"] == "subagent"
+            && self.app_thread["creationSource"] == "provider"
+    }
+
+    /// `deriveProviderSubagentStatus`: a provider-native subagent's latest work, as
+    /// (status, startedAt, completedAt); `None` before it starts.
+    pub fn native_subagent_status(&self) -> Option<(String, Option<String>, Option<String>)> {
+        if !self.is_native_subagent() {
+            return None;
+        }
+        let node = self.native_turns.last()?;
+        let text = |key: &str| node[key].as_str().map(str::to_owned);
+        Some((
+            node["status"].as_str().unwrap_or("").to_owned(),
+            text("startedAt"),
+            text("completedAt"),
+        ))
     }
 
     /// Keeps a user message that may sit in the queue; automatic completions never show there

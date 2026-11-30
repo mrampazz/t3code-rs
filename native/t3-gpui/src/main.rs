@@ -2648,7 +2648,12 @@ impl T3App {
                             .collect();
                         self.render_notice_stack(notices, cx)
                     })
-                    .child(self.render_composer_card(thread.is_running(), cx)),
+                    .child(match self.render_subagent_bar(cx) {
+                        Some(bar) => bar,
+                        None => self
+                            .render_composer_card(thread.is_running(), cx)
+                            .into_any_element(),
+                    }),
             )
             .when(self.term.is_some() && !self.terminal_in_panel(), |col| {
                 col.child(self.render_terminal(false, cx))

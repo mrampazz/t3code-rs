@@ -2,8 +2,9 @@
 //! `TimelineSystemDivider`): subagents as rows behind their provider's avatar, runs of them as
 //! one collapsible group, and handoffs, forks and interrupts as centered dividers.
 
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -716,9 +717,176 @@ impl T3App {
     }
 }
 
+impl T3App {
+    /// `ProviderSubagentBar`: a provider-native subagent takes no messages, so its composer is a
+    /// bar naming its model, how its work went, and the way back to the parent.
+    pub(crate) fn render_subagent_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.thread.is_native_subagent() {
+            return None;
+        }
+        let c = cx.theme().colors;
+        let web = crate::web_theme::current(cx);
+        let selection = &self.thread.app_thread["modelSelection"];
+        let instance = selection["instanceId"].as_str().unwrap_or("");
+        let config = self.config();
+        let provider = config.providers.iter().find(|p| p.instance_id == instance);
+        let entries = config.provider_entries();
+        let entry = provider.map(|p| Entry::new(p, &config.settings));
+        let model = selection["model"].as_str().unwrap_or("");
+        let label = provider
+            .and_then(|p| p.models.iter().find(|m| m.slug == model))
+            .map(|m| m.name.clone())
+            .unwrap_or_else(|| model.to_owned());
+        let status = self.thread.native_subagent_status();
+        if status
+            .as_ref()
+            .is_some_and(|(s, _, _)| ACTIVE.contains(&s.as_str()))
+        {
+            self.tick_each_second(cx);
+        }
+        let parent = self.thread.app_thread["lineage"]["parentThreadId"]
+            .as_str()
+            .map(str::to_owned);
+        let env = self.env().map(|e| e.key.clone()).unwrap_or_default();
+        Some(
+            h_flex()
+                .w_full()
+                .min_h(px(48.))
+                .gap_3()
+                .py_2()
+                .pl(px(20.))
+                .pr_2()
+                .rounded(px(16.))
+                .border_1()
+                .border_color(web.composer_outline)
+                .bg(web.composer)
+                .text_sm()
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_3()
+                        .child(
+                            h_flex()
+                                .min_w_0()
+                                .gap_2()
+                                .children(entry.map(|entry| {
+                                    ProviderIcon::new(&entry)
+                                        .size(px(16.))
+                                        .badge(entry.show_badge(&entries), Badge::Bar)
+                                        .on(Surface::Composer)
+                                }))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(c.foreground)
+                                        .child(label),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(c.muted_foreground)
+                                .child(native_status_label(status)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(c.muted_foreground)
+                        .child(t("Runs on its own")),
+                )
+                .children(parent.map(|parent| {
+                    Button::new("subagent-open-parent")
+                        .small()
+                        .ghost()
+                        .icon(crate::ui::icon("arrow-up-left"))
+                        .label(t("Open parent"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_thread(env.clone(), parent.clone(), cx)
+                        }))
+                }))
+                .into_any_element(),
+        )
+    }
+}
+
+/// `formatProviderSubagentStatus`: "Working 1m 3s", "Completed in 12s", or the bare status.
+fn native_status_label(status: Option<(String, Option<String>, Option<String>)>) -> String {
+    let Some((status, started, completed)) = status else {
+        return t("Starting");
+    };
+    let label = t(match status.as_str() {
+        "idle" => "Idle",
+        "pending" | "running" => "Working",
+        "waiting" => "Waiting",
+        "completed" => "Completed",
+        "interrupted" => "Interrupted",
+        "failed" => "Failed",
+        _ => "Cancelled",
+    });
+    let live = ACTIVE.contains(&status.as_str());
+    if !live && status != "completed" {
+        return label;
+    }
+    let parse = |s: Option<String>| {
+        s?.parse::<jiff::Timestamp>()
+            .ok()
+            .map(|t| t.as_millisecond())
+    };
+    let end = if live {
+        Some(jiff::Timestamp::now().as_millisecond())
+    } else {
+        parse(completed)
+    };
+    let Some((start, end)) = parse(started).zip(end) else {
+        return label;
+    };
+    let elapsed = crate::timeline::format_duration(((end - start) / 1000 * 1000).max(1000));
+    let vars = [("label", label.as_str()), ("elapsed", elapsed.as_str())];
+    if live {
+        tv("{label} {elapsed}", &vars)
+    } else {
+        tv("{label} in {elapsed}", &vars)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{card_detail, display_title, elapsed_label};
+    use super::{card_detail, display_title, elapsed_label, native_status_label};
+    use crate::model::ThreadView;
+    use serde_json::json;
+
+    #[test]
+    fn native_subagent_status_like_the_web() {
+        assert_eq!(native_status_label(None), "Starting");
+        let done = Some((
+            "completed".to_owned(),
+            Some("2026-01-01T00:00:00Z".to_owned()),
+            Some("2026-01-01T00:00:12.400Z".to_owned()),
+        ));
+        assert_eq!(native_status_label(done), "Completed in 12s");
+        assert_eq!(
+            native_status_label(Some(("failed".into(), None, None))),
+            "Failed"
+        );
+
+        let mut view = ThreadView::default();
+        view.apply(&json!({"kind": "snapshot", "snapshotSequence": 1, "projection": {
+            "runs": [], "attempts": [], "visibleTurnItems": [],
+            "thread": {"lineage": {"relationshipToParent": "subagent"}, "creationSource": "provider"},
+            "nodes": [{"id": "n", "kind": "root_turn", "runId": null, "status": "running"}]}}));
+        assert!(view.is_native_subagent());
+        assert_eq!(view.native_subagent_status().unwrap().0, "running");
+        view.apply(
+            &json!({"kind": "event", "event": {"type": "node.updated", "payload":
+            {"id": "n", "kind": "root_turn", "runId": null, "status": "completed"}}}),
+        );
+        assert_eq!(view.native_subagent_status().unwrap().0, "completed");
+    }
 
     #[test]
     fn titles_like_the_web() {
