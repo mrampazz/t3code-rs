@@ -502,7 +502,16 @@ pub struct ProviderIcon {
     badge: Badge,
     opacity: f32,
     grayscale: bool,
-    ring: Option<Hsla>,
+    surface: Surface,
+}
+
+/// The surface behind an icon, which its badge's border matches (`indicatorBackground`).
+#[derive(Clone, Copy, PartialEq)]
+pub enum Surface {
+    Card,
+    Popover,
+    Composer,
+    Background,
 }
 
 impl ProviderIcon {
@@ -513,7 +522,7 @@ impl ProviderIcon {
             badge: Badge::None,
             opacity: 1.,
             grayscale: false,
-            ring: None,
+            surface: Surface::Card,
         }
     }
 
@@ -538,9 +547,8 @@ impl ProviderIcon {
         self
     }
 
-    /// The badge border's color (`indicatorBackground`), the surface behind the icon.
-    pub fn ring(mut self, color: Hsla) -> Self {
-        self.ring = Some(color);
+    pub fn on(mut self, surface: Surface) -> Self {
+        self.surface = surface;
         self
     }
 }
@@ -603,7 +611,13 @@ impl RenderOnce for ProviderIcon {
                 .child(initials(&entry.display_name))
                 .into_any_element()
         };
-        let ring = self.ring.unwrap_or(card);
+        let tokens = crate::web_theme::current(cx);
+        let ring = match self.surface {
+            Surface::Card => card,
+            Surface::Popover => cx.theme().colors.popover,
+            Surface::Composer => tokens.composer,
+            Surface::Background => tokens.background,
+        };
         let accent = entry.accent.as_deref();
         div()
             .relative()

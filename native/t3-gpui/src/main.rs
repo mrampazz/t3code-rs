@@ -117,12 +117,25 @@ pub(crate) enum Route {
 #[derive(Clone)]
 struct ModelOption {
     title: SharedString,
+    model: SharedString,
     key: SharedString,
+    entry: provider_icon::Entry,
+    badge: bool,
+}
+
+impl ModelOption {
+    fn icon(&self, surface: provider_icon::Surface) -> provider_icon::ProviderIcon {
+        provider_icon::ProviderIcon::new(&self.entry)
+            .size(px(16.))
+            .badge(self.badge, provider_icon::Badge::Bar)
+            .on(surface)
+    }
 }
 
 impl SearchableListItem for ModelOption {
     type Value = SharedString;
 
+    /// "Provider · Model", so either name finds the row.
     fn title(&self) -> SharedString {
         self.title.clone()
     }
@@ -131,15 +144,25 @@ impl SearchableListItem for ModelOption {
         &self.key
     }
 
-    /// The trigger names the model alone, as the web's picker does; the list keeps the provider.
+    /// The trigger names the model beside its provider's logo, as the web's picker does.
     fn display_title(&self) -> Option<AnyElement> {
-        let model = self
-            .title
-            .rsplit(" · ")
-            .next()
-            .unwrap_or(&self.title)
-            .to_owned();
-        Some(div().truncate().child(model).into_any_element())
+        Some(
+            h_flex()
+                .min_w_0()
+                .gap(px(6.))
+                .child(self.icon(provider_icon::Surface::Composer))
+                .child(div().min_w_0().truncate().child(self.model.clone()))
+                .into_any_element(),
+        )
+    }
+
+    /// `ModelListRow`: the logo names the provider, so the row shows the model alone.
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        h_flex()
+            .min_w_0()
+            .gap_2()
+            .child(self.icon(provider_icon::Surface::Popover))
+            .child(div().min_w_0().truncate().child(self.model.clone()))
     }
 }
 
@@ -1086,13 +1109,27 @@ impl T3App {
         if self.picker_synced == (self.config().revision, key.clone()) {
             return;
         }
+        let entries = self.config().provider_entries();
         let items: Vec<ModelOption> = self
             .config()
             .model_options()
             .into_iter()
-            .map(|(title, selection)| ModelOption {
-                title: title.into(),
-                key: model_key(&selection).into(),
+            .filter_map(|(title, selection)| {
+                let entry = entries
+                    .iter()
+                    .find(|e| selection["instanceId"] == e.instance_id.as_str())?;
+                Some(ModelOption {
+                    model: title
+                        .rsplit(" · ")
+                        .next()
+                        .unwrap_or(&title)
+                        .to_owned()
+                        .into(),
+                    title: title.into(),
+                    key: model_key(&selection).into(),
+                    badge: entry.show_badge(&entries),
+                    entry: entry.clone(),
+                })
             })
             .collect();
         let rebuild = self.picker_synced.0 != self.config().revision;
