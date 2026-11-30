@@ -183,53 +183,6 @@ impl T3App {
         }
     }
 
-    /// The subagent hover card (web: `SubagentTooltipContent`): model, status, the child's
-    /// worktree when it differs from this thread's, and the latest result or progress.
-    pub(crate) fn subagent_tooltip(&self, item: &TurnItem) -> String {
-        let raw = &item.raw;
-        let model = raw["executedModel"]
-            .as_str()
-            .or(raw["model"].as_str())
-            .or(raw["modelSelection"]["model"].as_str())
-            .filter(|m| !m.trim().is_empty());
-        let instance = raw["providerInstanceId"].as_str().unwrap_or("");
-        let model = model.map_or_else(
-            || t("Not reported").to_string(),
-            |m| {
-                self.config()
-                    .label(&serde_json::json!({ "instanceId": instance, "model": m }))
-            },
-        );
-        let status = item.str("status").replace('_', " ");
-        let shell = self.env().map(|e| &e.shell);
-        let worktree = |id: Option<&str>| {
-            let id = id?;
-            shell?
-                .threads
-                .iter()
-                .find(|t| t.id == id)?
-                .worktree_path
-                .clone()
-        };
-        let child = worktree(raw["childThreadId"].as_str())
-            .filter(|w| Some(w) != worktree(self.selected.as_deref()).as_ref());
-        let preview = subagent_preview(
-            item.str("status"),
-            raw["result"].as_str(),
-            raw["progress"].as_str(),
-        );
-        [
-            Some(model),
-            Some(t(&status).to_string()),
-            child.map(|w| w.rsplit('/').next().unwrap_or(&w).to_owned()),
-            preview,
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("\n")
-    }
-
     /// A folded turn's header (web: `MessagesTimeline` work summary): label and chevron, the
     /// answer's time, and a rule under it.
     fn render_fold(

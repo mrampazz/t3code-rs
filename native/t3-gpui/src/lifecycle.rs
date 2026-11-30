@@ -451,7 +451,7 @@ impl T3App {
         }
         let child = item.raw["childThreadId"].as_str().map(str::to_owned);
         let remote = item.raw["remoteChild"]["label"].as_str().map(str::to_owned);
-        let tooltip = SharedString::from(self.subagent_tooltip(item));
+        let card = self.subagent_card(item, cx);
         let env = self.env().map(|e| e.key.clone()).unwrap_or_default();
         h_flex()
             .id(SharedString::from(format!("subagent-{}", item.id)))
@@ -461,7 +461,10 @@ impl T3App {
             .px_2()
             .py(px(6.))
             .rounded_md()
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .tooltip(move |window, cx| {
+                let card = card.clone();
+                Tooltip::element(move |_, _| card.clone().render()).build(window, cx)
+            })
             .child(self.subagent_avatar(item, Some(&status), cx))
             .child(
                 v_flex()
@@ -523,6 +526,75 @@ impl T3App {
                     }))
             })
             .into_any_element()
+    }
+
+    /// What the subagent hover card shows (`SubagentTooltipContent`).
+    fn subagent_card(&self, item: &TurnItem, cx: &App) -> SubagentCard {
+        let raw = &item.raw;
+        let config = self.config();
+        let entries = config.provider_entries();
+        let entry = self.subagent_entry(item);
+        let model = raw["executedModel"]
+            .as_str()
+            .or(raw["model"].as_str())
+            .or(raw["modelSelection"]["model"].as_str())
+            .map(str::trim)
+            .filter(|m| !m.is_empty());
+        let instance = item.str("providerInstanceId");
+        let model_label = match model {
+            Some(m) => config
+                .providers
+                .iter()
+                .find(|p| p.instance_id == instance)
+                .and_then(|p| p.models.iter().find(|o| o.slug == m))
+                .map_or_else(|| m.to_owned(), |o| o.name.clone()),
+            None => t("Not reported"),
+        };
+        let badge = entry.as_ref().is_some_and(|e| e.show_badge(&entries));
+        let shell = self.env().map(|e| &e.shell);
+        let thread = |id: Option<&str>| {
+            let id = id?;
+            shell?.threads.iter().find(|t| t.id == id)
+        };
+        let child = thread(raw["childThreadId"].as_str());
+        let parent_worktree =
+            thread(self.selected.as_deref()).and_then(|t| t.worktree_path.clone());
+        let workspace = child
+            .and_then(|c| c.worktree_path.clone())
+            .filter(|w| Some(w) != parent_worktree.as_ref())
+            .map(|w| w.rsplit('/').next().unwrap_or(&w).to_owned());
+        let status = item.str("status").to_owned();
+        SubagentCard {
+            title: display_title(
+                child
+                    .map(|c| c.title.as_str())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or(match item.str("title") {
+                        "" => "Subagent",
+                        title => title,
+                    }),
+            ),
+            model: match (&entry, badge) {
+                (Some(e), true) => format!("{model_label} · {}", e.display_name),
+                _ => model_label,
+            },
+            accent_badge: badge && entry.as_ref().is_some_and(|e| e.accent.is_some()),
+            entry,
+            elapsed: elapsed_ms(
+                &status,
+                millis(&raw["startedAt"]),
+                millis(&raw["completedAt"]),
+            )
+            .map(elapsed_label),
+            status,
+            workspace,
+            preview: crate::timeline::subagent_preview(
+                item.str("status"),
+                raw["result"].as_str(),
+                raw["progress"].as_str(),
+            ),
+            colors: CardColors::new(cx),
+        }
     }
 
     /// `V2SubagentGroup`: subagents one turn started, as a stack of avatars that opens to them.
@@ -851,6 +923,133 @@ fn native_status_label(status: Option<(String, Option<String>, Option<String>)>)
         tv("{label} {elapsed}", &vars)
     } else {
         tv("{label} in {elapsed}", &vars)
+    }
+}
+
+#[derive(Clone)]
+struct CardColors {
+    foreground: Hsla,
+    muted: Hsla,
+    info: Hsla,
+    error: Hsla,
+    success: Hsla,
+}
+
+impl CardColors {
+    fn new(cx: &App) -> Self {
+        let c = cx.theme().colors;
+        let web = crate::web_theme::current(cx);
+        Self {
+            foreground: c.foreground,
+            muted: c.muted_foreground,
+            info: c.info,
+            error: web.error_foreground,
+            success: c.success,
+        }
+    }
+}
+
+/// `SubagentTooltipContent` in a `ThreadHoverCard`.
+#[derive(Clone)]
+struct SubagentCard {
+    title: String,
+    entry: Option<Entry>,
+    accent_badge: bool,
+    model: String,
+    status: String,
+    elapsed: Option<String>,
+    workspace: Option<String>,
+    preview: Option<String>,
+    colors: CardColors,
+}
+
+impl SubagentCard {
+    fn render(self) -> AnyElement {
+        let c = self.colors;
+        let working = matches!(
+            self.status.as_str(),
+            "running" | "in_progress" | "pending" | "waiting"
+        );
+        let failed = matches!(self.status.as_str(), "failed" | "error");
+        let (icon, tone) = if working {
+            ("circle-dashed", c.info)
+        } else if failed {
+            ("circle-x", c.error)
+        } else if self.status == "completed" {
+            ("check", c.success)
+        } else {
+            ("circle-dashed", c.muted)
+        };
+        let status = match self.status.as_str() {
+            s @ ("idle" | "pending" | "running" | "waiting" | "completed" | "failed"
+            | "cancelled" | "interrupted") => tc(s, "subagent status"),
+            other => other.replace('_', " "),
+        };
+        let row = |icon: AnyElement, text: String| {
+            h_flex()
+                .min_w_0()
+                .gap_2()
+                .child(icon)
+                .child(div().min_w_0().truncate().child(text))
+        };
+        let lucide = |name: &str| {
+            crate::ui::icon(name)
+                .size(px(12.))
+                .flex_none()
+                .into_any_element()
+        };
+        v_flex()
+            .min_w_0()
+            .max_w(px(320.))
+            .gap_2()
+            .px_1()
+            .py_2()
+            .child(
+                div()
+                    .truncate()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(c.foreground)
+                    .child(self.title),
+            )
+            .child(
+                v_flex()
+                    .gap(px(6.))
+                    .pl(px(2.))
+                    .text_xs()
+                    .text_color(c.muted)
+                    .child(
+                        row(
+                            match &self.entry {
+                                Some(entry) => ProviderIcon::new(entry)
+                                    .size(px(12.))
+                                    .opacity(0.6)
+                                    .badge(self.accent_badge, Badge::Compact)
+                                    .into_any_element(),
+                                None => lucide("bot"),
+                            },
+                            self.model,
+                        )
+                        .text_color(c.foreground.opacity(0.75)),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .gap_4()
+                            .child(
+                                h_flex()
+                                    .gap_1()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(tone)
+                                    .child(lucide(icon))
+                                    .child(status),
+                            )
+                            .children(self.elapsed),
+                    )
+                    .children(self.workspace.map(|w| row(lucide("folder"), w)))
+                    .children(self.preview.map(|p| row(lucide("terminal"), p))),
+            )
+            .into_any_element()
     }
 }
 
