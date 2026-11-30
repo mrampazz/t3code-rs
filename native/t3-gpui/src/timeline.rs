@@ -20,6 +20,9 @@ impl T3App {
         let c = cx.theme().colors;
         let mono = cx.theme().mono_font_family.clone();
         let expanded = self.expanded.contains(&item.id);
+        if let Some(row) = self.render_lifecycle(item, cx) {
+            return row;
+        }
         match item.kind.as_str() {
             _ if crate::work_rows::is_work_row(item) => self.render_work_row(item, true, false, cx),
             "user_message" => self.render_user_message(item, UserRow::default(), cx),
@@ -171,57 +174,18 @@ impl T3App {
             }
             "user_input_request" if is_open(item) => self.render_question(item, &c, cx),
             "secret_request" => self.render_secret_request(item, &c, cx),
-            "system_notice" | "run_interrupt_request" | "run_interrupt_result" => div()
+            "system_notice" | "run_interrupt_request" => div()
                 .text_xs()
                 .text_color(c.muted_foreground)
                 .child(item.str("message").to_string())
                 .into_any_element(),
-            "subagent" => {
-                let child = item.raw["childThreadId"].as_str().map(str::to_owned);
-                let progress = item.raw["progress"]
-                    .as_str()
-                    .filter(|p| !p.is_empty())
-                    .map(str::to_owned);
-                let env = self.env().map(|e| e.key.clone()).unwrap_or_default();
-                let tooltip = SharedString::from(self.subagent_tooltip(item));
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("subagent-tip-{}", item.id)))
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
-                                    .build(window, cx)
-                            })
-                            .child(self.render_tool(item, expanded, &c, mono, cx)),
-                    )
-                    .children(progress.map(|p| {
-                        div()
-                            .pl_4()
-                            .text_xs()
-                            .text_color(c.muted_foreground)
-                            .child(p)
-                    }))
-                    .children(child.map(|child| {
-                        div().pl_4().child(
-                            Button::new(SharedString::from(format!("subagent-open-{}", item.id)))
-                                .xsmall()
-                                .ghost()
-                                .label(t("Open thread"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.select_thread(env.clone(), child.clone(), cx)
-                                })),
-                        )
-                    }))
-                    .into_any_element()
-            }
             _ => self.render_tool(item, expanded, &c, mono, cx),
         }
     }
 
     /// The subagent hover card (web: `SubagentTooltipContent`): model, status, the child's
     /// worktree when it differs from this thread's, and the latest result or progress.
-    fn subagent_tooltip(&self, item: &TurnItem) -> String {
+    pub(crate) fn subagent_tooltip(&self, item: &TurnItem) -> String {
         let raw = &item.raw;
         let model = raw["executedModel"]
             .as_str()
@@ -726,6 +690,11 @@ pub(crate) enum Row<'a> {
         id: String,
         paths: Vec<String>,
     },
+    /// Subagents one provider turn started, shown as one group (web: `V2SubagentGroup`).
+    Subagents {
+        id: String,
+        items: Vec<&'a TurnItem>,
+    },
     /// A turn's last answer's copy and time, moved below the work that followed it
     /// (web: `assistant-meta`).
     Meta {
@@ -762,6 +731,7 @@ impl Row<'_> {
             | Row::Fold { id, .. }
             | Row::Live { id, .. }
             | Row::Images { id, .. }
+            | Row::Subagents { id, .. }
             | Row::Meta { id, .. } => id,
             Row::Working { .. } => "working-indicator-row",
             Row::Thinking { .. } => LIVE_ACTIVITY_ROW_ID,
@@ -772,7 +742,9 @@ impl Row<'_> {
     fn is_work_log(&self) -> bool {
         match self {
             Row::Item(item) => crate::work_rows::is_work_row(item),
-            Row::Group { .. } | Row::Live { .. } | Row::Thinking { .. } => true,
+            Row::Group { .. } | Row::Live { .. } | Row::Thinking { .. } | Row::Subagents { .. } => {
+                true
+            }
             Row::Fold { .. } | Row::Working { .. } | Row::Images { .. } | Row::Meta { .. } => false,
         }
     }
@@ -1210,6 +1182,36 @@ pub(crate) fn timeline_rows<'a>(
     attach_trailing_meta(rows, &answers, active_run)
 }
 
+/// `deriveTimelineRows`: consecutive subagents of one run and provider turn share a row.
+fn group_subagents(rows: Vec<Row<'_>>) -> Vec<Row<'_>> {
+    let same_turn = |a: &TurnItem, b: &TurnItem| {
+        a.run_id == b.run_id && a.raw["providerTurnId"] == b.raw["providerTurnId"]
+    };
+    let mut out: Vec<Row> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Row::Item(item) = row else {
+            out.push(row);
+            continue;
+        };
+        if item.kind != "subagent" {
+            out.push(row);
+            continue;
+        }
+        match out.last_mut() {
+            Some(Row::Item(prev)) if prev.kind == "subagent" && same_turn(prev, item) => {
+                let first = *prev;
+                *out.last_mut().unwrap() = Row::Subagents {
+                    id: first.id.clone(),
+                    items: vec![first, item],
+                };
+            }
+            Some(Row::Subagents { items, .. }) if same_turn(items[0], item) => items.push(item),
+            _ => out.push(row),
+        }
+    }
+    out
+}
+
 /// `attachTrailingToolGroupsToAssistant`: when a settled turn's last answer is followed by more
 /// of its run's work, its meta row moves below that work and stays visible.
 fn attach_trailing_meta<'a>(
@@ -1217,6 +1219,7 @@ fn attach_trailing_meta<'a>(
     answers: &std::collections::HashSet<&str>,
     active_run: Option<&str>,
 ) -> Vec<Row<'a>> {
+    let rows = group_subagents(rows);
     let mut after = std::collections::HashMap::new();
     for (at, row) in rows.iter().enumerate() {
         let Row::Item(answer) = row else { continue };
@@ -1388,6 +1391,7 @@ impl T3App {
                 .render_assistant_meta(item, true, &SharedString::from(id.clone()), cx)
                 .into_any_element(),
             Row::Group { id, items } => self.render_work_group(id.clone(), items, cx),
+            Row::Subagents { id, items } => self.render_subagent_group(id, items, cx),
             Row::Fold {
                 id,
                 label,
@@ -1443,19 +1447,7 @@ impl T3App {
         let elapsed = started
             .and_then(|s| s.parse::<jiff::Timestamp>().ok())
             .map(|t| (jiff::Timestamp::now().as_second() - t.as_second()).max(0) as u64);
-        if !self.working_tick.replace(true) {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(1))
-                    .await;
-                this.update(cx, |app, cx| {
-                    app.working_tick.set(false);
-                    cx.notify();
-                })
-                .ok();
-            })
-            .detach();
-        }
+        self.tick_each_second(cx);
         div()
             .pt_1()
             .pb_2()
@@ -1490,6 +1482,26 @@ mod tests {
 
     fn item(v: Value) -> TurnItem {
         TurnItem::from_value(&v).unwrap()
+    }
+
+    #[test]
+    fn groups_subagents_of_one_provider_turn() {
+        let sub = |id: &str, turn: &str| {
+            item(
+                json!({"id": id, "ordinal": 1, "type": "subagent", "runId": "r",
+                "providerTurnId": turn, "status": "running"}),
+            )
+        };
+        let (a, b, c) = (sub("a", "t1"), sub("b", "t1"), sub("c", "t2"));
+        let rows = super::group_subagents(vec![Row::Item(&a), Row::Item(&b), Row::Item(&c)]);
+        let shapes: Vec<usize> = rows
+            .iter()
+            .map(|r| match r {
+                Row::Subagents { items, .. } => items.len(),
+                _ => 1,
+            })
+            .collect();
+        assert_eq!(shapes, [2, 1]);
     }
 
     #[test]

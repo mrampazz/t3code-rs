@@ -22,6 +22,7 @@ mod history;
 mod i18n;
 mod issues;
 mod keybindings;
+mod lifecycle;
 mod limits;
 mod linked;
 mod local_server;

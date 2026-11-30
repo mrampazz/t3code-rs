@@ -486,8 +486,6 @@ fn fetch_acp_icon(url: String, cx: &mut App) {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Badge {
     None,
-    /// `h-3.5 min-w-3.5 text-4xs` flush with the corner.
-    Default,
     /// `h-3 min-w-3 text-5xs`, 3px past the corner.
     Compact,
     /// The subagent bar's `h-3 min-w-3 text-5xs`, 2px past the corner.
@@ -630,7 +628,7 @@ impl RenderOnce for ProviderIcon {
                 let (height, text, inset) = match self.badge {
                     Badge::Compact => (px(12.), px(7.), px(-3.)),
                     Badge::Bar => (px(12.), px(7.), px(-2.)),
-                    _ => (px(14.), px(8.), px(0.)),
+                    Badge::None => (px(0.), px(0.), px(0.)),
                 };
                 d.child(
                     div()

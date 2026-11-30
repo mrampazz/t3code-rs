@@ -802,6 +802,7 @@ struct Run {
     queue_position: Option<u64>,
     user_message_id: String,
     provider_instance_id: String,
+    model: Option<String>,
     active_attempt_id: Option<String>,
     workspace_preparation: bool,
 }
@@ -1124,6 +1125,55 @@ impl ThreadView {
             .is_some_and(|r| r.status == "failed" && r.workspace_preparation)
     }
 
+    /// `resolveHandoffEndpoints`: the instances (and models) a handoff left, and where it went.
+    #[allow(clippy::type_complexity)]
+    pub fn handoff_endpoints(
+        &self,
+        item: &Value,
+    ) -> (Vec<(String, Option<String>)>, (String, Option<String>)) {
+        let to_instance = item["toProviderInstanceId"]
+            .as_str()
+            .unwrap_or("")
+            .to_owned();
+        let run = item["runId"].as_str().and_then(|id| self.runs.get(id));
+        let to_model = item["toModel"].as_str().map(str::to_owned).or_else(|| {
+            run.filter(|r| r.provider_instance_id == to_instance)
+                .and_then(|r| r.model.clone())
+        });
+        let selections: Vec<(String, Option<String>)> = item["fromModelSelections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| {
+                Some((
+                    s["instanceId"].as_str()?.to_owned(),
+                    s["model"].as_str().map(str::to_owned),
+                ))
+            })
+            .collect();
+        let from = if selections.is_empty() {
+            item["fromProviderInstanceIds"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|instance| {
+                    let model = self
+                        .runs
+                        .values()
+                        .filter(|r| r.provider_instance_id == instance)
+                        .filter(|r| run.is_none_or(|h| r.ordinal < h.ordinal))
+                        .max_by_key(|r| r.ordinal)
+                        .and_then(|r| r.model.clone());
+                    (instance.to_owned(), model)
+                })
+                .collect()
+        } else {
+            selections
+        };
+        (from, (to_instance, to_model))
+    }
+
     pub fn latest_turn(&self) -> Option<u64> {
         self.checkpoints.first().map(|c| c.turn)
     }
@@ -1248,6 +1298,7 @@ impl ThreadView {
                         .as_str()
                         .unwrap_or("")
                         .to_owned(),
+                    model: run["modelSelection"]["model"].as_str().map(str::to_owned),
                     active_attempt_id: run["activeAttemptId"].as_str().map(str::to_owned),
                     workspace_preparation: run
                         .get("workspacePreparation")

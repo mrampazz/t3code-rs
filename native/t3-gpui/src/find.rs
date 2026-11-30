@@ -35,9 +35,10 @@ pub fn matching_rows(rows: &[Row<'_>], query: &str) -> Vec<usize> {
         .enumerate()
         .filter(|(_, row)| match row {
             Row::Item(item) => item_text(item).contains(&query),
-            Row::Group { items, .. } | Row::Fold { items, .. } | Row::Live { items, .. } => {
-                items.iter().any(|i| item_text(i).contains(&query))
-            }
+            Row::Group { items, .. }
+            | Row::Fold { items, .. }
+            | Row::Live { items, .. }
+            | Row::Subagents { items, .. } => items.iter().any(|i| item_text(i).contains(&query)),
             Row::Thinking { group, .. } => group
                 .as_ref()
                 .is_some_and(|(_, items)| items.iter().any(|i| item_text(i).contains(&query))),
